@@ -29,6 +29,8 @@ const navItems = [
 export default function MobileNav() {
   const pathname = usePathname() ?? "";
 
+  if (pathname.startsWith("/dashboard")) return null;
+
   return (
     <nav aria-label="Mobile navigation" className="fixed inset-x-0 bottom-0 z-50 border-t border-neutral-200 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden">
       <div className="mx-auto flex h-16 max-w-lg items-stretch justify-around px-3">
