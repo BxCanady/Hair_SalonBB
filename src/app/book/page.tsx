@@ -1,15 +1,19 @@
 import { Suspense } from "react";
+import Link from "next/link";
 import BookingFlow from "@/components/BookingFlow";
 
 export const metadata = { title: "Book an appointment · Beast at Braids" };
 
 export default function BookPage() {
   return (
-    <main className="mx-auto w-full max-w-2xl px-4 py-6">
-      <header className="mb-6">
-        <h1 className="text-2xl font-bold text-white">Beast@Braids</h1>
+    <main className="booking-shell">
+      <header className="booking-page-header">
+        <Link href="/" className="booking-brand">Beast<span>@</span>Braids</Link>
+        <p>YOUR LOOK. YOUR MOMENT.</p>
+        <h1>Let&apos;s book your next look.</h1>
+        <p>Great hair starts here. Book your appointment in a few easy steps.</p>
       </header>
-      <Suspense fallback={<p className="text-white/70">Loading…</p>}>
+      <Suspense fallback={<p className="booking-message" role="status">Loading booking…</p>}>
         <BookingFlow />
       </Suspense>
     </main>

@@ -20,7 +20,7 @@ const config: StorybookConfig = {
     return config;
   },
   "staticDirs": [
-    "..\\public"
+    "../public"
   ]
 };
 export default config;

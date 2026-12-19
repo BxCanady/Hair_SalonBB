@@ -39,13 +39,13 @@ export default function MonthGrid({
             type="button"
             disabled={off}
             aria-pressed={selected === d}
-            aria-label={`${d}${n ? `, ${n} appointments` : ""}`}
+            aria-label={`${Number(d.slice(8))}, ${d}${n ? `, ${n} appointments` : ""}`}
             onClick={() => onSelect(d)}
             className={`relative min-h-11 rounded-lg border p-1 transition ${
               selected === d
                 ? "border-violet-600 bg-violet-600 text-white"
                 : "border-transparent hover:bg-violet-50"
-            } ${!inMonth ? "text-gray-300" : ""} ${d === today && selected !== d ? "ring-1 ring-violet-400" : ""} disabled:cursor-not-allowed disabled:text-gray-300 disabled:hover:bg-transparent`}
+            } ${!inMonth && selected !== d ? "text-gray-500" : ""} ${d === today && selected !== d ? "ring-1 ring-violet-400" : ""} disabled:cursor-not-allowed disabled:text-gray-300 disabled:hover:bg-transparent`}
           >
             {Number(d.slice(8))}
             {n > 0 && (

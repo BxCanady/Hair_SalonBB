@@ -2,10 +2,12 @@
 
 Next.js (App Router, TypeScript, Tailwind CSS) PWA for a hair salon:
 
-- **`/` and `/book`** – public booking flow: pick a service (grouped by category, with duration and price), a stylist or "Any available", a date and a live time slot, then enter name/email/phone and get an instant confirmation.
+- **`/` and `/book`** – public booking flow: pick a service (grouped by category, with duration and price), a stylist or "Any available", a date and a live time slot, then enter name/email/phone and receive a booking reference.
 - **`/dashboard`** – staff dashboard: day/week/month schedule, accept / reschedule / cancel appointments, and CRUD for staff (profile, services, working hours) and services.
 - **Customer booking** – customers can sign in or join with Google/email, or continue as a guest. Authenticated customers earn $10 off for every 5 completed visits; the owner marks completed appointments in the dashboard.
 - **PWA** – `public/manifest.json`, `public/sw.js` (registered in production builds) and an `/offline` fallback page. API responses are never cached.
+
+The booking flow offers searchable service categories, example images from linked published hairstyles, and a summary through the service, schedule, details, and review steps. Online payment is not implemented; any deposit or payment details are arranged with the salon. A successful booking is pending salon confirmation.
 
 ## Getting started
 

@@ -1,15 +1,15 @@
 "use client";
-import { useCallback, useEffect, useMemo, useState } from "react";
+
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import type { Session } from "@supabase/supabase-js";
+import { ArrowLeft, ArrowRight, CalendarDays, Check, Clock3, Scissors, ShieldCheck } from "lucide-react";
 import MonthGrid from "./MonthGrid";
-import Button from "./ui/Button";
 import CustomerAccount from "./CustomerAccount";
+import BookingServicePicker from "./BookingServicePicker";
+import { VISIT_REWARD_CENTS } from "@/lib/loyalty";
 import { addDays, fmt12, fmtDate, money } from "@/lib/time";
-import type { Appointment, Service, Slot, Staff } from "@/lib/types";
-
-const input = "w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-gray-950 placeholder:text-gray-500 focus:border-violet-600 focus:outline-none focus:ring-2 focus:ring-violet-200";
-const card = "rounded-2xl border border-gray-200 bg-white p-4 text-gray-950 shadow-sm";
+import type { Appointment, Hairstyle, Service, Slot, Staff } from "@/lib/types";
 
 const trendServiceIds: Record<string, string> = {
   "Micro Locs": "svc-style",
@@ -26,17 +26,28 @@ const trendServiceIds: Record<string, string> = {
   "Micro Twists": "svc-style",
 };
 
+const steps = ["Service", "Schedule", "Details", "Payment"] as const;
+type SlotResult = { key: string; slots: Slot[]; error: string };
+
+async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(url, { signal, cache: "no-store" });
+  if (!response.ok) throw new Error(`Request failed (${response.status})`);
+  return response.json() as Promise<T>;
+}
+
 export default function BookingFlow() {
+  const searchParams = useSearchParams();
+  const preselected = searchParams.get("serviceId") ?? trendServiceIds[searchParams.get("service") ?? ""] ?? "";
   const [services, setServices] = useState<Service[]>([]);
   const [staff, setStaff] = useState<Staff[]>([]);
+  const [hairstyles, setHairstyles] = useState<Hairstyle[]>([]);
+  const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
-  const searchParams = useSearchParams();
-  const preselectedName = searchParams.get("service") ?? "";
-  const preselected =
-    searchParams.get("serviceId") ??
-    trendServiceIds[preselectedName] ??
-    "";
+  const [imageError, setImageError] = useState("");
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [step, setStep] = useState(0);
   const [serviceId, setServiceId] = useState(preselected);
+  const [staffId, setStaffId] = useState("any");
   const today = fmtDate(new Date());
   const [month, setMonth] = useState(today);
   const [date, setDate] = useState("");
@@ -48,6 +59,7 @@ export default function BookingFlow() {
   const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
   const [done, setDone] = useState<Appointment | null>(null);
+  const headingRef = useRef<HTMLDivElement>(null);
 
   const handleSessionChange = useCallback((session: Session | null) => {
     setAccessToken(session?.access_token ?? null);
@@ -64,54 +76,86 @@ export default function BookingFlow() {
   }, []);
 
   useEffect(() => {
-    Promise.all(["services", "staff"].map((p) => fetch(`/api/${p}`).then((r) => { if (!r.ok) throw new Error(); return r.json(); })))
-      .then(([sv, st]) => {
-        setServices(sv);
-        setStaff(st);
-      })
-      .catch(() => setLoadError("Could not load salon data. Please check your connection."));
-  }, []);
+    const controller = new AbortController();
+    Promise.all([
+      fetchJson<Service[]>("/api/services", controller.signal),
+      fetchJson<Staff[]>("/api/staff", controller.signal),
+    ]).then(([nextServices, nextStaff]) => {
+      setServices(nextServices);
+      setStaff(nextStaff);
+      setLoadError("");
+      setLoading(false);
+    }).catch((caught: unknown) => {
+      if (caught instanceof Error && caught.name === "AbortError") return;
+      setLoadError("Could not load salon services. Please check your connection and try again.");
+      setLoading(false);
+    });
+    fetchJson<Hairstyle[]>("/api/hairstyles", controller.signal)
+      .then((items) => { setHairstyles(items); setImageError(""); })
+      .catch((caught: unknown) => {
+        if (caught instanceof Error && caught.name === "AbortError") return;
+        setImageError("Style photos are temporarily unavailable. You can still book a service.");
+      });
+    return () => controller.abort();
+  }, [loadAttempt]);
 
-  const selectedServiceId = serviceId;
-  const service = services.find((s) => s.id === selectedServiceId);
-  const categories = useMemo(() => [...new Set(services.map((s) => s.category))], [services]);
-
-  const slotsKey = `${selectedServiceId}|${date}|${refresh}`;
-  const [loaded, setLoaded] = useState({ key: "", slots: [] as Slot[] });
-  const slotsLoading = !!selectedServiceId && !!date && loaded.key !== slotsKey;
+  const service = services.find((item) => item.id === serviceId);
+  const eligibleStaff = staff.filter((item) => item.serviceIds.includes(serviceId));
+  const slotsKey = `${serviceId}|${staffId}|${date}|${refresh}`;
+  const [loaded, setLoaded] = useState<SlotResult>({ key: "", slots: [], error: "" });
+  const slotsLoading = !!service && !!date && loaded.key !== slotsKey;
   const slots = loaded.key === slotsKey ? loaded.slots : [];
+  const slotsError = loaded.key === slotsKey ? loaded.error : "";
+  const timeAvailable = !slotsLoading && !slotsError && slots.some((slot) => slot.time === time);
 
   useEffect(() => {
-    if (!selectedServiceId || !date) return;
-    const ctrl = new AbortController();
-    fetch(`/api/availability?serviceId=${encodeURIComponent(selectedServiceId)}&date=${date}`, { signal: ctrl.signal })
-      .then((r) => r.json())
-      .catch((e) => (e.name === "AbortError" ? null : []))
-      .then((s) => s && setLoaded({ key: slotsKey, slots: Array.isArray(s) ? s : [] }));
-    return () => ctrl.abort();
-  }, [selectedServiceId, date, refresh, slotsKey]);
+    if (!serviceId || !date) return;
+    const controller = new AbortController();
+    const params = new URLSearchParams({ serviceId, date });
+    if (staffId !== "any") params.set("staffId", staffId);
+    fetchJson<Slot[]>(`/api/availability?${params}`, controller.signal)
+      .then((items) => {
+        if (!Array.isArray(items)) throw new Error("Invalid availability response");
+        setLoaded({ key: slotsKey, slots: items, error: "" });
+      })
+      .catch((caught: unknown) => {
+        if (caught instanceof Error && caught.name === "AbortError") return;
+        setLoaded({ key: slotsKey, slots: [], error: "Could not load available times. Please try again." });
+      });
+    return () => controller.abort();
+  }, [serviceId, staffId, date, slotsKey]);
 
-  // Re-check availability whenever the customer returns to this tab.
   useEffect(() => {
-    const onFocus = () => setRefresh((n) => n + 1);
+    const onFocus = () => setRefresh((value) => value + 1);
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
   }, []);
 
+  const navigate = (next: number) => {
+    setError("");
+    setStep(next);
+    requestAnimationFrame(() => headingRef.current?.focus());
+  };
+
   const chooseService = (id: string) => {
+    if (id === serviceId) return;
     setServiceId(id);
+    setStaffId("any");
     setDate("");
     setTime("");
   };
 
-  const shiftMonth = (n: number) => {
-    const d = new Date(`${month.slice(0, 7)}-01T00:00:00Z`);
-    d.setUTCMonth(d.getUTCMonth() + n);
-    setMonth(d.toISOString().slice(0, 10));
+  const shiftMonth = (amount: number) => {
+    const next = new Date(`${month.slice(0, 7)}-01T00:00:00Z`);
+    next.setUTCMonth(next.getUTCMonth() + amount);
+    setMonth(next.toISOString().slice(0, 10));
   };
 
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
+  async function submit() {
+    if (!service || !date || !timeAvailable || submitting) {
+      setError("Please choose an available appointment time before booking.");
+      return;
+    }
     setSubmitting(true);
     setError("");
     try {
@@ -121,18 +165,19 @@ export default function BookingFlow() {
           "Content-Type": "application/json",
           ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
         },
-        body: JSON.stringify({ serviceId: selectedServiceId, date, time, ...form, applyVisitReward }),
+        body: JSON.stringify({ serviceId, staffId, date, time, ...form, applyVisitReward }),
       });
       const body = await res.json();
       if (!res.ok) {
-        setError(body.error ?? "Booking failed");
+        setError(body.error ?? "Booking failed. Please try again.");
         if (res.status === 409) {
           setTime("");
-          setRefresh((n) => n + 1);
+          setRefresh((value) => value + 1);
+          setStep(1);
         }
         return;
       }
-      setDone(body);
+      setDone(body as Appointment);
     } catch {
       setError("Network error. Please try again.");
     } finally {
@@ -141,127 +186,140 @@ export default function BookingFlow() {
   }
 
   if (done) {
-    const st = staff.find((s) => s.id === done.staffId);
-    const sv = services.find((s) => s.id === done.serviceId);
+    const stylist = staff.find((item) => item.id === done.staffId);
+    const bookedService = services.find((item) => item.id === done.serviceId);
     const discount = done.discountCents ?? 0;
-    const total = Math.max(0, (sv?.priceCents ?? 0) - discount);
     return (
-      <section aria-live="polite" className={`${card} mx-auto max-w-md text-center`}>
-        <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-green-100 text-2xl text-green-700">✓</div>
-        <h2 className="text-xl font-semibold">You&apos;re booked!</h2>
-        <p className="mt-1 text-sm text-gray-600">Confirmation #{done.id}. A confirmation will be sent to {done.customerEmail}.</p>
-        <dl className="mt-4 space-y-1 text-left text-sm">
-          <Row k="Service" v={`${sv?.name} (${sv?.durationMin} min, ${money(sv?.priceCents ?? 0)})`} />
-          {discount > 0 && <Row k="Visit reward" v={`−${money(discount)}`} />}
-          {discount > 0 && <Row k="Estimated total" v={money(total)} />}
-          <Row k="Stylist" v={st?.name ?? ""} />
-          <Row k="Date" v={done.date} />
-          <Row k="Time" v={fmt12(done.time)} />
-          <Row k="Status" v="Pending salon confirmation" />
+      <section aria-live="polite" className="booking-confirmation">
+        <span className="booking-confirmation-icon"><Check size={28} /></span>
+        <p className="booking-kicker">REQUEST RECEIVED</p>
+        <h2>Your appointment is booked!</h2>
+        <p>Your appointment is pending salon confirmation. Your reference is <strong>{done.id}</strong>.</p>
+        <dl className="booking-summary-list">
+          <SummaryRow label="Service" value={bookedService?.name ?? "Service"} />
+          <SummaryRow label="Stylist" value={stylist?.name ?? "Assigned stylist"} />
+          <SummaryRow label="Date & time" value={`${done.date} at ${fmt12(done.time)}`} />
+          {discount > 0 && <SummaryRow label="Visit reward" value={`−${money(discount)}`} />}
+          <SummaryRow label="Estimated total" value={money(Math.max(0, (bookedService?.priceCents ?? 0) - discount))} />
+          <SummaryRow label="Status" value="Pending salon confirmation" />
         </dl>
-        <Button className="mt-5" onClick={() => location.reload()}>
-          Book another appointment
-        </Button>
+        <button type="button" className="booking-primary" onClick={() => location.reload()}>Book another appointment</button>
       </section>
     );
   }
 
+  const total = service ? Math.max(0, service.priceCents - (applyVisitReward ? VISIT_REWARD_CENTS : 0)) : 0;
+  const canAdvance = step === 0 ? !!service : step === 1 ? !!date && !!time && timeAvailable : true;
+
   return (
-    <div className="space-y-6">
-      {loadError && <p role="alert" className="rounded-lg bg-red-50 p-3 text-red-700">{loadError}</p>}
-      <CustomerAccount
-        onSessionChange={handleSessionChange}
-        applyReward={applyVisitReward}
-        onApplyRewardChange={setApplyVisitReward}
-      />
-
-      <section aria-labelledby="h-service">
-        <h2 id="h-service" className="mb-2 text-lg font-semibold">1. Choose a service</h2>
-        {categories.map((c) => (
-          <div key={c} className="mb-3">
-            <h3 className="mb-1 text-sm font-medium text-white/75">{c}</h3>
-            <div className="grid gap-2 sm:grid-cols-2">
-              {services.filter((s) => s.category === c).map((s) => (
-                <button
-                  key={s.id}
-                  type="button"
-                  aria-pressed={selectedServiceId === s.id}
-                  onClick={() => chooseService(s.id)}
-                  className={`${card} text-left transition hover:border-violet-400 ${selectedServiceId === s.id ? "border-violet-600 ring-2 ring-violet-200" : ""}`}
-                >
-                  <div className="flex justify-between font-medium"><span>{s.name}</span><span>{money(s.priceCents)}</span></div>
-                  <div className="text-sm text-gray-500">{s.durationMin} min · {s.description}</div>
-                </button>
-              ))}
-            </div>
-          </div>
+    <div className="booking-flow">
+      <ol className="booking-progress" aria-label="Booking progress">
+        {steps.map((label, index) => (
+          <li key={label} aria-current={step === index ? "step" : undefined} className={index === step ? "booking-progress-current" : index < step ? "booking-progress-complete" : ""}>
+            <span className="booking-progress-number">{index < step ? <Check size={16} aria-label="Completed" /> : index + 1}</span>
+            <span>{label}</span>
+          </li>
         ))}
-      </section>
-
-      {service && (
-        <section aria-labelledby="h-date">
-          <h2 id="h-date" className="mb-2 text-lg font-semibold">2. Pick a date &amp; time</h2>
-          {staff[0] && <p className="mb-2 text-sm text-white/70">Appointments are with {staff[0].name}, the salon owner.</p>}
-          <div className={card}>
-            <div className="mb-2 flex items-center justify-between">
-              <button type="button" aria-label="Previous month" disabled={month.slice(0, 7) <= today.slice(0, 7)} onClick={() => shiftMonth(-1)} className="rounded px-3 py-1 hover:bg-gray-100 disabled:opacity-30">‹</button>
-              <span className="font-medium">{new Date(`${month.slice(0, 7)}-01T00:00:00Z`).toLocaleString("en-US", { month: "long", year: "numeric", timeZone: "UTC" })}</span>
-              <button type="button" aria-label="Next month" onClick={() => shiftMonth(1)} className="rounded px-3 py-1 hover:bg-gray-100">›</button>
-            </div>
-            <MonthGrid month={month} selected={date} disabled={(d) => d < today || d > addDays(today, 180)} onSelect={(d) => { setDate(d); setTime(""); }} />
-          </div>
-          {date && (
-            <div className="mt-3" aria-live="polite">
-              <h3 className="mb-1 text-sm font-medium text-white/75">Available times on {date}</h3>
-              {slotsLoading ? (
-                <p className="text-sm text-white/70">Loading…</p>
-              ) : slots.length === 0 ? (
-                <p className="text-sm text-white/70">No availability on this day. Try another date.</p>
-              ) : (
-                <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
-                  {slots.map((s) => (
-                    <button key={s.time} type="button" aria-pressed={time === s.time} onClick={() => setTime(s.time)}
-                      className={`rounded-lg border px-2 py-2 text-sm ${time === s.time ? "border-violet-600 bg-violet-600 text-white" : "border-gray-300 bg-white hover:border-violet-400"}`}>
-                      {fmt12(s.time)}
-                    </button>
-                  ))}
+      </ol>
+      <div className="booking-layout">
+        <div className="booking-main-content">
+          <div ref={headingRef} tabIndex={-1} className="booking-step-focus">
+            {loading && <div className="booking-message" role="status">Loading salon services…</div>}
+            {loadError && <div className="booking-message booking-error" role="alert">{loadError}<button type="button" onClick={() => { setLoading(true); setLoadError(""); setLoadAttempt((value) => value + 1); }}>Try again</button></div>}
+            {!loading && !loadError && step === 0 && (
+              <>
+                {imageError && <p className="booking-inline-notice" role="status">{imageError}</p>}
+                <BookingServicePicker services={services} hairstyles={hairstyles} selectedId={serviceId} onSelect={chooseService} />
+              </>
+            )}
+            {!loading && !loadError && step === 1 && service && (
+              <section className="booking-section" aria-labelledby="booking-schedule-heading">
+                <div className="booking-section-heading"><p className="booking-kicker">02 / YOUR SCHEDULE</p><h2 id="booking-schedule-heading">Make time for you</h2><p>Choose your stylist, date, and an available time.</p></div>
+                <div className="booking-white-card">
+                  <label className="booking-field">Stylist
+                    <select value={staffId} onChange={(event) => { setStaffId(event.target.value); setTime(""); }} className="booking-input">
+                      <option value="any">Any available stylist</option>
+                      {eligibleStaff.map((item) => <option value={item.id} key={item.id}>{item.name}{item.role ? ` · ${item.role}` : ""}</option>)}
+                    </select>
+                  </label>
+                  {eligibleStaff.length === 0 && <p className="booking-field-note">No stylists are currently available for this service.</p>}
+                  <div className="booking-calendar-heading">
+                    <button type="button" aria-label="Previous month" disabled={month.slice(0, 7) <= today.slice(0, 7)} onClick={() => shiftMonth(-1)}>‹</button>
+                    <strong>{new Date(`${month.slice(0, 7)}-01T00:00:00Z`).toLocaleString("en-US", { month: "long", year: "numeric", timeZone: "UTC" })}</strong>
+                    <button type="button" aria-label="Next month" disabled={month.slice(0, 7) >= addDays(today, 180).slice(0, 7)} onClick={() => shiftMonth(1)}>›</button>
+                  </div>
+                  <MonthGrid month={month} selected={date} disabled={(day) => day < today || day > addDays(today, 180)} onSelect={(day) => { setDate(day); setTime(""); }} />
                 </div>
-              )}
+                {date && (
+                  <div className="booking-times" aria-live="polite">
+                    <h3>Available times <span>· {date}</span></h3>
+                    {slotsLoading ? <p>Loading available times…</p> : slotsError ? <div role="alert"><p>{slotsError}</p><button className="booking-inline-button" type="button" onClick={() => setRefresh((value) => value + 1)}>Try again</button></div> : slots.length === 0 ? <p>No availability on this day. Try another date.</p> : (
+                      <div className="booking-time-grid">{slots.map((slot) => <button key={slot.time} type="button" aria-pressed={time === slot.time} className={time === slot.time ? "booking-time-selected" : ""} onClick={() => setTime(slot.time)}>{fmt12(slot.time)}{time === slot.time && <Check size={14} aria-hidden="true" />}</button>)}</div>
+                    )}
+                  </div>
+                )}
+              </section>
+            )}
+            <div hidden={step !== 2 || loading || !!loadError}>
+              <section className="booking-section" aria-labelledby="booking-details-heading">
+                <div className="booking-section-heading"><p className="booking-kicker">03 / YOUR DETAILS</p><h2 id="booking-details-heading">Tell us about you</h2><p>Sign in for rewards or continue booking as a guest.</p></div>
+                <CustomerAccount onSessionChange={handleSessionChange} applyReward={applyVisitReward} onApplyRewardChange={setApplyVisitReward} />
+                <form id="booking-details-form" className="booking-white-card booking-details-form" onSubmit={(event) => { event.preventDefault(); navigate(3); }}>
+                  <label className="booking-field">Full name<input className="booking-input" required autoComplete="name" maxLength={100} value={form.customerName} onChange={(event) => setForm({ ...form, customerName: event.target.value })} /></label>
+                  <label className="booking-field">Email address<input className="booking-input" type="email" required autoComplete="email" maxLength={160} value={form.customerEmail} onChange={(event) => setForm({ ...form, customerEmail: event.target.value })} /></label>
+                  <label className="booking-field">Phone number<input className="booking-input" type="tel" required autoComplete="tel" pattern={"[\\d\\s\\(\\)\\+\\.\\-]{7,}"} value={form.customerPhone} onChange={(event) => setForm({ ...form, customerPhone: event.target.value })} /></label>
+                  <button type="submit" className="booking-primary booking-details-submit">Review booking <ArrowRight size={17} /></button>
+                </form>
+              </section>
             </div>
-          )}
-        </section>
-      )}
-
-      {service && date && time && (
-        <section aria-labelledby="h-details">
-          <h2 id="h-details" className="mb-2 text-lg font-semibold">3. Your details</h2>
-          <form onSubmit={submit} className={`${card} space-y-3`}>
-            <p className="text-sm text-gray-600">{service.name} · {date} at {fmt12(time)} · {money(service.priceCents)}</p>
-            <label className="block text-sm font-medium">Name
-              <input className={input} required autoComplete="name" value={form.customerName} onChange={(e) => setForm({ ...form, customerName: e.target.value })} />
-            </label>
-            <label className="block text-sm font-medium">Email
-              <input className={input} type="email" required autoComplete="email" value={form.customerEmail} onChange={(e) => setForm({ ...form, customerEmail: e.target.value })} />
-            </label>
-            <label className="block text-sm font-medium">Phone
-              <input className={input} type="tel" required autoComplete="tel" pattern="[\d\s()+.\-]{7,}" value={form.customerPhone} onChange={(e) => setForm({ ...form, customerPhone: e.target.value })} />
-            </label>
-            {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
-            <Button type="submit" disabled={submitting} className="w-full">
-              {submitting ? "Booking…" : "Confirm booking"}
-            </Button>
-          </form>
-        </section>
-      )}
+            {!loading && !loadError && step === 3 && service && (
+              <section className="booking-section" aria-labelledby="booking-review-heading">
+                <div className="booking-section-heading"><p className="booking-kicker">04 / REVIEW &amp; PAYMENT</p><h2 id="booking-review-heading">You&apos;re almost there</h2><p>Review your details before requesting your appointment.</p></div>
+                <div className="booking-white-card booking-review">
+                  <div className="booking-review-heading"><ShieldCheck size={21} /><h3>Payment information</h3></div>
+                  <p>Online payment is not available. The salon will provide any payment or deposit details directly.</p>
+                  <dl className="booking-summary-list">
+                    <SummaryRow label="Name" value={form.customerName} />
+                    <SummaryRow label="Email" value={form.customerEmail} />
+                    <SummaryRow label="Phone" value={form.customerPhone} />
+                  </dl>
+                </div>
+              </section>
+            )}
+            {error && <div className="booking-message booking-error" role="alert">{error}</div>}
+          </div>
+          {step > 0 && !loading && !loadError && <button type="button" className="booking-back" onClick={() => navigate(step - 1)}><ArrowLeft size={17} /> Back to {steps[step - 1]}</button>}
+        </div>
+        {!loading && !loadError && (
+          <aside className="booking-summary" aria-label="Booking summary">
+            <div className="booking-summary-title"><div><p className="booking-kicker">YOUR APPOINTMENT</p><h2>Booking summary</h2></div><Scissors size={21} aria-hidden="true" /></div>
+            <div className="booking-summary-service">
+              <span className="booking-summary-icon"><Scissors size={20} /></span>
+              <span><strong>{service?.name ?? "Choose a service"}</strong><small>{service ? `${service.category} · ${service.durationMin} min` : "Your selection will appear here"}</small></span>
+            </div>
+            {date && <p className="booking-summary-detail"><CalendarDays size={16} /> {date}</p>}
+            {time && <p className="booking-summary-detail"><Clock3 size={16} /> {fmt12(time)}</p>}
+            {service && <dl className="booking-summary-list">
+              <SummaryRow label="Service" value={money(service.priceCents)} />
+              {applyVisitReward && <SummaryRow label="Visit reward" value={`−${money(Math.min(VISIT_REWARD_CENTS, service.priceCents))}`} />}
+              <SummaryRow label="Estimated total" value={money(total)} />
+            </dl>}
+            {step === 2 ? (
+              <button type="submit" form="booking-details-form" className="booking-primary">Review booking <ArrowRight size={17} /></button>
+            ) : step === 3 ? (
+              <button type="button" className="booking-primary" disabled={submitting || !timeAvailable} onClick={() => void submit()}>{submitting ? "Booking…" : slotsLoading ? "Checking availability…" : "Confirm booking"} <ArrowRight size={17} /></button>
+            ) : (
+              <button type="button" className="booking-primary" disabled={!canAdvance} onClick={() => navigate(step + 1)}>{step === 0 ? "Choose a time" : "Continue to details"} <ArrowRight size={17} /></button>
+            )}
+            {step === 3 && !timeAvailable && !slotsLoading && <p className="booking-summary-note" role="alert">Your selected time is no longer available. Go back to choose another time.</p>}
+            <p className="booking-summary-note">No payment is collected online.</p>
+          </aside>
+        )}
+      </div>
     </div>
   );
 }
 
-function Row({ k, v }: { k: string; v: string }) {
-  return (
-    <div className="flex justify-between gap-4 border-b border-gray-100 py-1">
-      <dt className="text-gray-500">{k}</dt>
-      <dd className="font-medium">{v}</dd>
-    </div>
-  );
+function SummaryRow({ label, value }: { label: string; value: string }) {
+  return <div><dt>{label}</dt><dd>{value}</dd></div>;
 }
